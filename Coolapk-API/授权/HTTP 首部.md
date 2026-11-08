@@ -175,15 +175,85 @@ string GetTokenWithDeviceCode(string deviceCode)
 }
 ```
 
-### X-App-Device
+#### 版本 3
+
+> [!WARNING]  
+> 该版本必须提供数字联盟 ID，否则无法访问如动态详情等接口
 
 生成方法 (C#):
 
 ```csharp
-string CreateDeviceCode(string aid, string mac, string manufactory, string brand, string model, string buildNumber)
+/// <summary>
+/// The alphabet used for token generation.
+/// </summary>
+const string alphabet = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+/// <summary>
+/// The blob string used for token generation.
+/// </summary>
+const string blob = "TTBUOFQsQ0ElLUMkWDEjQSEsUyEmLDNAUy1DPFYuIy0iMUM5IzBUJFctMykhMUQ1JS1DOSUxMzhQLVMwV00sIyhSMTQsWTFDRFEwQ0RVMSQkUS0jKSMtJDhYLVQkUjEzKSQsM0BVLTQwUi00NSMsM2BXLVMlJC1DNFlNLCQ0WTEzLSQxQ0EhLEMlIjEzKFcwMz0lLiNEVzEjPSYuNDkkLFMwVixTKFktQzhXLFMsWC4jLSYtU2BTTTA0LFEuMzhTLjMhIjFDMFMsI0BVLCQkUCwzJSIsIzBSMEM8UCxELSItI2BQLUQoUy0jLFMsIyUkMFQwVk0tRCxYMTMlJC40NSEwU0RQLFMhIi0kNSMwU2BQLjNgUywjOFEsNCxTLEMwWCxULSEtIyRTLDNBIy00JFZNMUMsUDBEJFgtNC0kLDQkWC1DMFMxRCkjLVM0VixTMFgxIy0mLVMxJS0zJFQxM2BQLSQ4WTBDMFMuI0UhTSwzPFgtRDBRMDNEUS0jOFYuJDklMSQ0UzAzNSMwRDkkMTMkVSxUMFQtRCxYMTNFIyxELFYsIzUhLiQ0V00xNCxVLCM0Vy4zJFUxNCxTLFQ4Vy4jYFYxJDUjLUMwUzFDPFIsM0ElLDMsVDA0OSMuNCkmLEQkVixEMSJNLTMoUiwzLFctU0RQLiQwVTFDJSUwUykjMUMhIy0zISUsI0EjMTMwUS1UNFcxRDElLUQtJS4kNFIsIzhZTTBTYFEwQyRYLSMlIS40LFgsVDRZLUQoWTBDQFYtRCxWLjNEVDBDMFktNDUlLFQ4VS1UJFgwMzRWLDQ4UU0wQy0mLUQ4WS1TMSMsUyUiMUNAUSxULFYuI0RULiMsWDFELFMxI2BQLVM0WS4kOFcwM0RXLVMoWC0jKFExLCM0VixTNFAtRDRWLUQlJC1TJFAwNCxgYA";
+
+/// <summary>
+/// Generate a token v3 with your device code and version code.
+/// </summary>
+/// <param name="deviceCode">The device code.</param>
+/// <param name="version">The version code.</param>
+/// <returns>The generated token.</returns>
+string GetTokenWithDeviceCodeAndVersionCode(string deviceCode, int versionCode)
+{
+    long timeStamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    int offset = checked((int)((timeStamp + versionCode) % 100) * 4 + 128);
+    string template = blob.Substring(offset, 128);
+    string internalData = Encoding.UTF8.GetString(Convert.FromBase64String(template));
+
+    string md5DeviceCode = deviceCode.GetMD5();
+
+    string input = $"com.coolapk.market&{internalData}&{md5DeviceCode}&{timeStamp}&{versionCode}";
+    string password = input.GetBase64(true).GetMD5();
+    string saltBody = $"{timeStamp:x}/{input.GetMD5()}";
+    string saltBase64 = saltBody.GetBase64();
+    string salt22 = saltBase64.Substring(0, 22);
+    int lastIndex = alphabet.IndexOf(salt22[salt22.Length - 1]);
+    if (lastIndex < 0) { throw new InvalidOperationException($"Invalid bcrypt salt character: {salt22[salt22.Length - 1]}"); }
+
+    string bcryptSalt = $"$2y$04${salt22.Substring(0, salt22.Length - 1)}{alphabet[lastIndex & 0x30]}";
+    string bcryptResult = BCrypt.Net.BCrypt.HashPassword(password, bcryptSalt);
+    return $"v3{bcryptResult.GetBase64()}";
+}
+```
+
+### X-App-Device
+
+`X-App-Device` 是多个参数组合后取 `Base64` 再反转 (Token V2 及之后) 的结果，参数如下：
+
+```
+{aid}; ; ; {mac}; {manufactory}; {brand}; {model}; {buildNumber}; {oaid}
+```
+
+| 参数 | 内容 | 备注 |
+| - | - | - |
+| aid | Android ID | 16 位字符串 |
+| aid | 数字联盟 ID | DU 开头的一串字符串 (用户相关操作或 Token V3 必选) |
+| mac | MAC 地址 | 可选 |
+| manufactory | 设备厂商 | 如 `OnePlus` |
+| brand | 设备品牌 | 一般同 `manufactory` |
+| model | 设备型号 | 如 `PLZ110` |
+| buildNumber | 系统版本号 | 如 `PLZ110_16.0.10.500(CN01)` |
+| oaid | 匿名设备标识符 | 各设备有所不同，可为 32 位字符串或 64 位字符串，或使用字符串 `null` 留空 |
+
+示例：
+
+```
+8d88f1d9ca19f62d; ; ; 8d:88:f1:d9:ca:19; Microsoft Corporation; Microsoft Corporation; Surface Pro for Business 11th Edition with Intel; 10.0.26200.9168; 8d88f1d98d88f1d98d88f1d9ca19f628
+```
+
+生成方法 (C#):
+
+```csharp
+string CreateDeviceCode(string aid, string mac, string manufactory, string brand, string model, string buildNumber = "", string oaid = "null")
 {
     const string random = "Random";
-    string device = string.Join("; ", aid == random ? RandHexString(16) : aid, string.Empty, string.Empty, mac == random ? RandMacAddress() : mac, manufactory, brand, model, buildNumber, "null");
+    string device = string.Join("; ", AndroidID == random ? RandHexString(16) : AndroidID, string.Empty, string.Empty, MAC == random ? RandMacAddress() : MAC, Manufactory, Brand, Model, BuildNumber, OAID == random ? RandOAID() : OAID);
     return device.GetBase64().Reverse();
 }
 
@@ -198,9 +268,18 @@ string RandMacAddress()
 string RandHexString(int length)
 {
     Random rand = new Random((int)DateTime.Now.Ticks);
-    byte[] bytes = new byte[length];
+    byte[] bytes = new byte[length / 2];
     rand.NextBytes(bytes);
-    return BitConverter.ToString(bytes).ToUpperInvariant().Replace("-", string.Empty);
+    return string.Concat(bytes.Select(x => x.ToString("x2")));
+}
+
+string RandOAID()
+{
+    string prefix = RandHexString(8);
+    string pattern = RandHexString(8);
+    string suffix = RandHexString(16);
+    string normalized = $"{prefix}{pattern}{suffix}".Substring(0, 31);
+    return normalized += (normalized.Sum(x => Convert.ToInt32(x.ToString(), 16)) % 16).ToString("x");
 }
 ```
 
